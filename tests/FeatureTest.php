@@ -3,8 +3,10 @@
 namespace Tests;
 
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Schema;
 use Overtrue\LaravelLike\Events\Liked;
 use Overtrue\LaravelLike\Events\Unliked;
 use Overtrue\LaravelLike\Like;
@@ -364,9 +366,29 @@ class FeatureTest extends TestCase
 
     public function test_like_works_with_different_user_foreign_key_config()
     {
-        // This test is skipped because it requires database schema changes
-        // In a real application, you would need to create a migration to add the custom column
-        $this->markTestSkipped('Requires database schema changes to add custom foreign key column');
+        Schema::table('likes', function (Blueprint $table) {
+            $table->renameColumn('user_id', 'liker_id');
+        });
+
+        config(['like.user_foreign_key' => 'liker_id']);
+
+        $user = User::create(['name' => 'overtrue']);
+        $post = Post::create(['title' => 'Hello world!']);
+        $like = $user->like($post);
+
+        $this->assertSame($user->getKey(), $like->liker_id);
+        $this->assertDatabaseHas('likes', [
+            'liker_id' => $user->getKey(),
+            'likeable_id' => $post->getKey(),
+            'likeable_type' => $post->getMorphClass(),
+        ]);
+        $this->assertTrue($like->user->is($user));
+        $this->assertTrue($user->hasLiked($post));
+        $this->assertTrue($post->isLikedBy($user));
+
+        $this->assertTrue($user->unlike($post));
+        $this->assertFalse($user->hasLiked($post));
+        $this->assertFalse($post->isLikedBy($user));
     }
 
     public function test_like_works_with_uuid_primary_keys()
@@ -407,9 +429,29 @@ class FeatureTest extends TestCase
 
     public function test_like_model_uses_custom_table_name()
     {
-        // This test is skipped because it requires database schema changes
-        // In a real application, you would need to create a migration to create the custom table
-        $this->markTestSkipped('Requires database schema changes to create custom table');
+        Schema::rename('likes', 'custom_likes');
+
+        config(['like.likes_table' => 'custom_likes']);
+
+        $user = User::create(['name' => 'overtrue']);
+        $post = Post::create(['title' => 'Hello world!']);
+        $like = $user->like($post);
+
+        $this->assertSame('custom_likes', $like->getTable());
+        $this->assertDatabaseHas('custom_likes', [
+            'user_id' => $user->getKey(),
+            'likeable_id' => $post->getKey(),
+            'likeable_type' => $post->getMorphClass(),
+        ]);
+        $this->assertTrue($user->hasLiked($post));
+        $this->assertTrue($post->isLikedBy($user));
+
+        $this->assertTrue($user->unlike($post));
+        $this->assertDatabaseMissing('custom_likes', [
+            'user_id' => $user->getKey(),
+            'likeable_id' => $post->getKey(),
+            'likeable_type' => $post->getMorphClass(),
+        ]);
     }
 
     public function test_like_model_uses_custom_model_class()

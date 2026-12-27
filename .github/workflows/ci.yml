@@ -51,3 +51,55 @@ jobs:
         run: composer show guzzlehttp/guzzle
       - name: PHPUnit check
         run: ./vendor/bin/phpunit
+
+  consumer-resolution:
+    name: Consumer dependency boundaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: mbstring, dom, xml, xmlwriter
+          coverage: none
+          tools: composer:v2
+      - name: Verify consumer dependency boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          consumer="$(mktemp -d)"
+          trap 'rm -rf "$consumer"' EXIT
+          cd "$consumer"
+          jq -n --arg path "$GITHUB_WORKSPACE" '{
+            repositories: [{
+              type: "path",
+              url: $path,
+              options: {versions: {"overtrue/laravel-like": "6.0.2"}, symlink: false}
+            }],
+            require: {
+              "overtrue/laravel-like": "6.0.2",
+              "laravel/framework": "13.46.0",
+              "guzzlehttp/guzzle": "7.19.1"
+            }
+          }' > composer.json
+
+          # Resolve actual published safe dependencies without installing them.
+          composer update --no-install --no-plugins --no-scripts --no-interaction
+          composer audit --locked --no-dev --no-plugins --no-scripts
+
+          check_boundary() {
+            local package="$1" version="$2" relation="$3" output status=0
+            output="$(composer prohibits "$package" "$version" --locked --no-ansi --no-plugins --no-scripts 2>&1)" || status=$?
+            printf '%s\n' "$output"
+            if (( status > 1 )); then
+              return "$status"
+            fi
+            # Require the library's own constraint, not the root pin or audit block.
+            printf '%s\n' "$output" | awk -v package="$package" -v relation="$relation" '
+              $1 == "overtrue/laravel-like" && $3 == relation && $4 == package { found = 1 }
+              END { exit !found }
+            '
+          }
+
+          check_boundary laravel/framework 13.45.0 conflicts
+          check_boundary guzzlehttp/guzzle 7.19.0 conflicts
